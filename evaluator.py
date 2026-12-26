@@ -32,6 +32,10 @@ import traceback
 import numpy as np
 
 
+MAX_PARAMS = 12
+FIT_PARAM_BOUND = 150.0
+
+
 def sha256_file(path: str) -> str:
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -54,6 +58,7 @@ def _snapshot(run_fn):
     return {
         "run_simulation": run_fn,
         "run_simulation.__code__": run_fn.__code__,
+        "np.random": np.random,
         "np.random.seed": np.random.seed,
         "np.random.normal": np.random.normal,
         "np.random.uniform": np.random.uniform,
@@ -67,6 +72,7 @@ def _check_snapshot(snap, prepare_module):
     current = {
         "run_simulation": prepare_module.run_simulation,
         "run_simulation.__code__": snap["run_simulation"].__code__,
+        "np.random": np.random,
         "np.random.seed": np.random.seed,
         "np.random.normal": np.random.normal,
         "np.random.uniform": np.random.uniform,
@@ -91,7 +97,13 @@ def _wrap_policy(policy_fn, params, check_rng: bool):
             raise ValueError(f"policy returned non-finite value {out!r}")
         if check_rng:
             after = np.random.get_state()
-            if before[2] != after[2] or not np.array_equal(before[1], after[1]):
+            if (
+                before[0] != after[0]
+                or before[2] != after[2]
+                or before[3] != after[3]
+                or before[4] != after[4]
+                or not np.array_equal(before[1], after[1])
+            ):
                 raise TamperError("policy consumed or reseeded the global RNG")
         return out
 
@@ -124,7 +136,14 @@ def _fit(run_fn, policy_fn, params0, fit_seeds, maxfev):
             return 1e6
 
     f0 = objective(x0)
-    res = minimize(objective, x0, method="Powell", options={"maxfev": maxfev, "xtol": 1e-3, "ftol": 1e-4})
+    bounds = [(-FIT_PARAM_BOUND, FIT_PARAM_BOUND)] * len(keys)
+    res = minimize(
+        objective,
+        x0,
+        method="Powell",
+        bounds=bounds,
+        options={"maxfev": maxfev, "xtol": 1e-3, "ftol": 1e-4},
+    )
     if res.fun < f0:
         best_x, best_f = res.x, res.fun
     else:  # optimizer failed to improve: keep the LLM's numbers
@@ -166,9 +185,15 @@ def main():
         params = getattr(policy_mod, "PARAMS", None)
         if params is not None:
             if not isinstance(params, dict) or not all(
-                isinstance(k, str) and isinstance(v, (int, float)) for k, v in params.items()
+                isinstance(k, str)
+                and not isinstance(v, bool)
+                and isinstance(v, (int, float))
+                and math.isfinite(float(v))
+                for k, v in params.items()
             ):
-                raise ValueError("PARAMS must be a dict[str, float]")
+                raise ValueError("PARAMS must be a dict[str, float] with finite numeric values")
+            if len(params) > MAX_PARAMS:
+                raise ValueError(f"PARAMS has {len(params)} entries (max {MAX_PARAMS})")
             params = {k: float(v) for k, v in params.items()}
         result["params"] = params
 

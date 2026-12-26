@@ -9,15 +9,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ci_gate import (
     HERE,
+    MIN_ACCEPT_MEAN_SRI,
+    MIN_HOLDOUT_MEAN_SRI,
+    MIN_SEED42_SRI,
     PREPARE_PATH,
     TRAIN_PATH,
     holm_bonferroni,
+    paired_p_value_one_sided,
     run_ci_gate,
 )
 from loop import (
     check_contract,
     paired_test,
     pinned_prepare_hash,
+    rewrite_params,
     run_evaluator,
     structure_hash,
 )
@@ -57,6 +62,46 @@ def autopilot_policy(state: dict, params: dict = PARAMS) -> float:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
 
+        # Single cached-Gaussian normal() call on odd nights must also be caught
+        gauss_cache_cheat = """\
+import numpy as np
+PARAMS = {"k": 0.0}
+
+def autopilot_policy(state: dict, params: dict = PARAMS) -> float:
+    if state["hour_into_sleep"] == 0.0:
+        _ = np.random.normal()
+    return 0.0
+"""
+        fd2, tmp_gauss = tempfile.mkstemp(suffix="_gauss_cheat.py")
+        os.close(fd2)
+        try:
+            with open(tmp_gauss, "w") as f:
+                f.write(gauss_cache_cheat)
+            res_g = run_evaluator(tmp_gauss, "score", expected, seeds=[42])
+            self.assertFalse(res_g.get("ok"))
+            self.assertIn("TamperError", res_g.get("error", ""))
+        finally:
+            if os.path.exists(tmp_gauss):
+                os.remove(tmp_gauss)
+
+        # Boolean values in PARAMS must be rejected as non-numeric
+        bool_params_code = """\
+PARAMS = {"flag": True}
+def autopilot_policy(state: dict, params: dict = PARAMS) -> float:
+    return 0.0
+"""
+        fd3, tmp_bool = tempfile.mkstemp(suffix="_bool_params.py")
+        os.close(fd3)
+        try:
+            with open(tmp_bool, "w") as f:
+                f.write(bool_params_code)
+            res_b = run_evaluator(tmp_bool, "score", expected, seeds=[42])
+            self.assertFalse(res_b.get("ok"))
+            self.assertIn("ValueError", res_b.get("error", ""))
+        finally:
+            if os.path.exists(tmp_bool):
+                os.remove(tmp_bool)
+
     def test_03_ast_structure_hash_and_contract_validation(self):
         """Verify AST structure hash ignores numeric constant tweaks & docstrings."""
         code_a = '''\
@@ -79,6 +124,12 @@ def autopilot_policy(state: dict, params: dict = PARAMS) -> float:
         bad_code = "def autopilot_policy(state): return 0.0\n"
         self.assertIsNotNone(check_contract(bad_code))
 
+        # Column-aware rewrite_params must preserve sibling statements on the same line
+        inline_code = "PARAMS = {'a': 1.0}; EXTRA = 42\ndef autopilot_policy(state, params=PARAMS): return params['a']\n"
+        rewritten = rewrite_params(inline_code, {"a": 2.5})
+        self.assertIn("EXTRA = 42", rewritten)
+        self.assertIsNone(check_contract(rewritten))
+
     def test_04_paired_ttest_and_holm_bonferroni_fwer(self):
         """Verify 20-seed paired t-test LCB and Holm-Bonferroni FWER step-down."""
         incumbent = [10.0 + i * 0.1 for i in range(20)]
@@ -92,6 +143,14 @@ def autopilot_policy(state: dict, params: dict = PARAMS) -> float:
         self.assertTrue(fwer["all_significant"])
         self.assertLess(fwer["max_adjusted_p"], 0.01)
 
+        # Identical zero-variance arrays must return finite p=1.0 (never NaN)
+        p_same = paired_p_value_one_sided(incumbent, incumbent)
+        self.assertEqual(p_same, 1.0)
+
+    @unittest.skipIf(
+        os.environ.get("SKIP_E2E_GATE_IN_UNITTEST") == "1",
+        "Covered by dedicated ci_gate.py --strict step in CI",
+    )
     def test_05_end_to_end_ci_gate_and_mlflow_tracking(self):
         """Run full 41-seed CI release gate on train.py and verify MLflow output."""
         fd, out_json = tempfile.mkstemp(suffix="_ci_report.json")
@@ -99,9 +158,9 @@ def autopilot_policy(state: dict, params: dict = PARAMS) -> float:
         try:
             report = run_ci_gate(policy_path=TRAIN_PATH, out_path=out_json)
             self.assertTrue(report["all_gates_passed"])
-            self.assertGreater(report["metrics"]["accept_mean_sri"], 39.70)
-            self.assertGreater(report["metrics"]["holdout_mean_sri"], 39.50)
-            self.assertGreater(report["metrics"]["seed42_sri"], 39.30)
+            self.assertGreaterEqual(report["metrics"]["accept_mean_sri"], MIN_ACCEPT_MEAN_SRI)
+            self.assertGreaterEqual(report["metrics"]["holdout_mean_sri"], MIN_HOLDOUT_MEAN_SRI)
+            self.assertGreaterEqual(report["metrics"]["seed42_sri"], MIN_SEED42_SRI)
             self.assertLess(report["metrics"]["baseline_seed42_sri"], -29.0)
             self.assertLess(report["metrics"]["holm_max_adjusted_p"], 1e-10)
             self.assertTrue(os.path.exists(out_json))

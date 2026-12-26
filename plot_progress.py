@@ -39,13 +39,21 @@ def generate_demo_plots():
     ax1.step(iters, best_sris, where='post', color='#38bdf8', linewidth=3, label='Ratcheted Best SRI (Git Frontier)', zorder=3)
     ax1.plot(iters, best_sris, 'o', color='#38bdf8', markersize=6, alpha=0.7)
 
-    # Plot candidate points
-    for i, (cand, status) in enumerate(zip(candidate_sris, statuses)):
+    # Plot candidate points at their true iteration coordinates
+    labeled_accepted = False
+    labeled_rejected = False
+    for it, cand, status in zip(iters, candidate_sris, statuses):
         if status in ['ACCEPTED', 'BASELINE']:
-            ax1.scatter(i, cand, color='#10b981', s=130, marker='D', edgecolors='white', linewidth=1.5, zorder=5, label='Accepted Commit' if i == 1 else "")
-            ax1.annotate(f"{cand:.2f}", (i, cand), textcoords="offset points", xytext=(0, 12), ha='center', fontsize=9, fontweight='bold', color='#34d399')
+            lbl = 'Accepted Commit' if status == 'ACCEPTED' and not labeled_accepted else ""
+            if lbl:
+                labeled_accepted = True
+            ax1.scatter(it, cand, color='#10b981', s=130, marker='D', edgecolors='white', linewidth=1.5, zorder=5, label=lbl)
+            ax1.annotate(f"{cand:.2f}", (it, cand), textcoords="offset points", xytext=(0, 12), ha='center', fontsize=9, fontweight='bold', color='#34d399')
         else:
-            ax1.scatter(i, cand, color='#f43f5e', s=55, marker='x', alpha=0.75, zorder=4, label='Rejected Regression' if i == 2 else "")
+            lbl = 'Rejected Regression' if not labeled_rejected else ""
+            if lbl:
+                labeled_rejected = True
+            ax1.scatter(it, cand, color='#f43f5e', s=55, marker='x', alpha=0.75, zorder=4, label=lbl)
 
     ax1.axhline(0, color='#64748b', linestyle=':', alpha=0.5)
     # Oracle ceiling: policy that outputs the simulator's own ideal offsets (measured, seed 42)

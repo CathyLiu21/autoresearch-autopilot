@@ -13,6 +13,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import shutil
 import sys
 import tempfile
 import uuid
@@ -87,51 +88,82 @@ def paired_p_value_one_sided(candidate: list[float], baseline: list[float]) -> f
     """One-sided paired t-test p-value testing H1: candidate > baseline."""
     d = np.asarray(candidate, dtype=float) - np.asarray(baseline, dtype=float)
     n = len(d)
-    if n < 2:
+    if n < 2 or np.all(d == 0.0):
         return 1.0
     t_stat, p_two = stats.ttest_1samp(d, popmean=0.0)
-    if t_stat <= 0:
+    if np.isnan(t_stat) or t_stat <= 0 or np.isnan(p_two):
         return 1.0
     return float(p_two / 2.0)
 
 
-def log_to_mlflow(run_name: str, params: dict, metrics: dict, report_path: str) -> str:
+def log_to_mlflow(
+    run_name: str,
+    params: dict,
+    metrics: dict,
+    report_path: str,
+    report: dict | None = None,
+) -> str:
     """Log run to MLflow if installed, and always write standardized mlruns/ structure."""
     os.makedirs(MLRUNS_DIR, exist_ok=True)
     run_id = uuid.uuid4().hex
     try:
         import mlflow  # type: ignore
 
-        mlflow.set_tracking_uri(f"file://{MLRUNS_DIR}")
+        tracking_uri = os.environ.get("MLFLOW_TRACKING_URI", f"file://{MLRUNS_DIR}")
+        mlflow.set_tracking_uri(tracking_uri)
         mlflow.set_experiment("autoresearch-autopilot-ci-gate")
         with mlflow.start_run(run_name=run_name) as run:
             run_id = run.info.run_id
-            mlflow.log_params({k: round(float(v), 6) if isinstance(v, (int, float)) else str(v) for k, v in params.items()})
-            mlflow.log_metrics({k: float(v) for k, v in metrics.items() if isinstance(v, (int, float))})
+            if report is not None:
+                report["mlflow_run_id"] = run_id
+                with open(report_path, "w") as f:
+                    json.dump(report, f, indent=2)
+            mlflow.log_params(
+                {
+                    k: round(float(v), 6)
+                    if not isinstance(v, bool) and isinstance(v, (int, float))
+                    else str(v)
+                    for k, v in params.items()
+                }
+            )
+            mlflow.log_metrics(
+                {
+                    k: float(v)
+                    for k, v in metrics.items()
+                    if not isinstance(v, bool) and isinstance(v, (int, float))
+                }
+            )
             if os.path.exists(report_path):
                 mlflow.log_artifact(report_path)
             return run_id
     except ImportError:
         # Zero-dependency MLflow-compatible local file store layout
+        if report is not None:
+            report["mlflow_run_id"] = run_id
+            with open(report_path, "w") as f:
+                json.dump(report, f, indent=2)
         exp_dir = os.path.join(MLRUNS_DIR, "0", run_id)
         os.makedirs(os.path.join(exp_dir, "params"), exist_ok=True)
         os.makedirs(os.path.join(exp_dir, "metrics"), exist_ok=True)
-        os.makedirs(os.path.join(exp_dir, "artifacts"), exist_ok=True)
+        artifacts_dir = os.path.join(exp_dir, "artifacts")
+        os.makedirs(artifacts_dir, exist_ok=True)
         ts_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
         for k, v in params.items():
             with open(os.path.join(exp_dir, "params", str(k)), "w") as f:
                 f.write(str(v))
         for k, v in metrics.items():
-            if isinstance(v, (int, float)):
+            if not isinstance(v, bool) and isinstance(v, (int, float)):
                 with open(os.path.join(exp_dir, "metrics", str(k)), "w") as f:
                     f.write(f"{ts_ms} {float(v)} 1\n")
+        if os.path.exists(report_path):
+            shutil.copy2(report_path, os.path.join(artifacts_dir, os.path.basename(report_path)))
         meta = {
             "run_id": run_id,
             "run_name": run_name,
             "status": "FINISHED",
             "start_time": ts_ms,
             "end_time": ts_ms,
-            "artifact_uri": os.path.join(exp_dir, "artifacts"),
+            "artifact_uri": artifacts_dir,
         }
         with open(os.path.join(exp_dir, "meta.yaml"), "w") as f:
             for mk, mv in meta.items():
@@ -218,17 +250,17 @@ def run_ci_gate(policy_path: str = TRAIN_PATH, out_path: str = DEFAULT_REPORT_PA
     }
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    with open(out_path, "w") as f:
-        json.dump(report, f, indent=2)
-
     mlflow_params = dict(raw_res.get("params") or {})
     mlflow_params["structure_hash"] = s_hash
     mlflow_params["prepare_sha256"] = expected_hash[:16]
-    run_id = log_to_mlflow("ci_release_gate", mlflow_params, report["metrics"], out_path)
+    run_id = log_to_mlflow(
+        "ci_release_gate",
+        mlflow_params,
+        report["metrics"],
+        out_path,
+        report=report,
+    )
     report["mlflow_run_id"] = run_id
-
-    with open(out_path, "w") as f:
-        json.dump(report, f, indent=2)
 
     return report
 

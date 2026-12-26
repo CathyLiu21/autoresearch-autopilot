@@ -72,7 +72,8 @@ def pinned_prepare_hash():
     """Pin prepare.py: first run writes prepare.sha256, later runs must match."""
     current = sha256_file(PREPARE_PATH)
     if os.path.exists(PREPARE_LOCK):
-        pinned = open(PREPARE_LOCK).read().strip()
+        with open(PREPARE_LOCK, encoding="utf-8") as f:
+            pinned = f.read().strip()
         if pinned != current:
             sys.exit(f"ABORT: prepare.py hash {current[:12]} != pinned {pinned[:12]}")
     else:
@@ -205,10 +206,12 @@ def rewrite_params(code, fitted):
     """Replace the PARAMS literal with fitted values, preserving everything else."""
     tree = ast.parse(code)
     node = _find_params_node(tree)
-    lines = code.splitlines(keepends=True)
+    raw_lines = code.encode("utf-8").splitlines(keepends=True)
+    prefix = b"".join(raw_lines[: node.lineno - 1]) + raw_lines[node.lineno - 1][: node.col_offset]
+    suffix = raw_lines[node.end_lineno - 1][node.end_col_offset :] + b"".join(raw_lines[node.end_lineno :])
     body = ",\n".join(f"    {k!r}: {v!r}" for k, v in fitted.items())
-    new_block = "PARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n" + body + ",\n}\n"
-    return "".join(lines[: node.lineno - 1]) + new_block + "".join(lines[node.end_lineno:])
+    new_block = ("PARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n" + body + ",\n}").encode("utf-8")
+    return (prefix + new_block + suffix).decode("utf-8")
 
 
 def short_diff(old, new, max_lines=30):
@@ -314,15 +317,34 @@ class MockProposer:
     def __init__(self):
         from mock_proposals import PROPOSALS
         self.proposals = PROPOSALS
+        self._iter_calls: dict[int, int] = {}
 
     def __call__(self, prompt, iteration):
-        return self.proposals[(iteration - 1) % len(self.proposals)]
+        turn_offset = self._iter_calls.get(iteration, 0)
+        self._iter_calls[iteration] = turn_offset + 1
+        return self.proposals[(iteration - 1 + turn_offset) % len(self.proposals)]
 
 
 def build_prompt(program_doc, incumbent_code, incumbent, log):
-    return f"""You are an expert ML research engineer optimizing an IoT thermal-control policy.
+    seen_hashes = []
+    for e in log.entries:
+        sh = e.get("structure_hash")
+        if sh and sh not in seen_hashes:
+            seen_hashes.append(sh)
+    inc_hash = structure_hash(incumbent_code)
+    if inc_hash not in seen_hashes:
+        seen_hashes.append(inc_hash)
+
+    return f"""You are an expert ML research engineer optimizing an IoT thermal-control policy inside a verified optimization harness.
 
 {program_doc}
+
+## Harness Behavioral & Numerical Invariants (MANDATORY)
+- Parameter budget: at most {MAX_PARAMS} entries in `PARAMS`.
+- NO hardcoded magic floats inside `autopilot_policy`: every tunable reference temp, slope, threshold, or offset MUST live in `PARAMS` and be read via `params['...']` (only structural integers/bounds like `-5.0, 5.0, 0.0, 1.0, 2` or clamping bounds like `-20.0, 20.0` are allowed inline).
+- Powell-range safety: `scipy.optimize` (Powell) sweeps `PARAMS` across unconstrained real values in `[-50, +50]`. Guard denominators (e.g. `1.0 + abs(...)` or `1.0 + x**2`), clamp `exp(...)` inputs to `[-20.0, 20.0]`, and use signed/even powers (e.g. `delta * abs(delta)` instead of fractional powers on negative numbers) so `NaN`, `OverflowError`, `ZeroDivisionError`, and `complex` numbers are mathematically impossible.
+- Active-gradient discipline: every single parameter declared in `PARAMS` MUST actively affect the output inside `[-5.0, 5.0]` across realistic bedroom temperatures (`63-79F`) and sleep hours (`0.5-6.5`). Prune any dead thresholds, out-of-bounds floors, or unused keys.
+- Seen AST structure hashes (do NOT repeat these algebraic forms): {seen_hashes[-15:]}
 
 ## Current Incumbent
 Acceptance-seed mean SRI: {np.mean(incumbent['accept']):.4f}
@@ -337,6 +359,57 @@ Held-out mean SRI: {np.mean(incumbent['holdout']):.4f}
 
 Propose ONE new policy structure that is meaningfully different from every attempt above.
 """
+
+
+def preflight_verify_and_repair(base_prompt, rationale, code, seen_hashes, proposer, iteration, max_repairs=1):
+    """H2 pre-flight behavioral guard (<30 ms) with up to `max_repairs` targeted repair turns before simulator compute."""
+    from behavioral_eval import build_h2_repair_prompt, evaluate_candidate_behavior
+
+    fixture = {
+        "seen_hashes": list(seen_hashes),
+        "require_active_params": True,
+        "max_params_override": MAX_PARAMS,
+    }
+    ev1 = evaluate_candidate_behavior(code, fixture, run_subprocess_tamper_check=False)
+    if ev1["passed"] or max_repairs <= 0:
+        return {
+            "passed": ev1["passed"],
+            "rationale": rationale,
+            "code": code,
+            "structure_hash": ev1["structure_hash"],
+            "failures": ev1["failures"],
+            "turn1_failures": ev1["failures"],
+            "repaired": False,
+            "turns_used": 1,
+            "eval_ms": ev1["eval_ms"],
+        }
+
+    total_eval_ms = ev1["eval_ms"]
+    cur_rationale, cur_code, cur_ev = rationale, code, ev1
+    turns_used = 1
+    for _ in range(max_repairs):
+        turns_used += 1
+        repair_prompt = build_h2_repair_prompt(base_prompt, cur_code, cur_ev["failures"])
+        rep_text = proposer(repair_prompt, iteration)
+        rep_rat, rep_code = parse_response(rep_text)
+        cur_rationale = rep_rat or cur_rationale
+        cur_code = rep_code
+        cur_ev = evaluate_candidate_behavior(cur_code, fixture, run_subprocess_tamper_check=False)
+        total_eval_ms = round(total_eval_ms + cur_ev["eval_ms"], 2)
+        if cur_ev["passed"]:
+            break
+
+    return {
+        "passed": cur_ev["passed"],
+        "rationale": cur_rationale,
+        "code": cur_code,
+        "structure_hash": cur_ev["structure_hash"],
+        "failures": cur_ev["failures"],
+        "turn1_failures": ev1["failures"],
+        "repaired": cur_ev["passed"],
+        "turns_used": turns_used,
+        "eval_ms": total_eval_ms,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -355,6 +428,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iterations", type=int, default=10)
     ap.add_argument("--maxfev", type=int, default=500, help="optimizer evaluations per fit")
+    ap.add_argument("--preflight-repairs", type=int, default=1, help="max H2 pre-flight repair turns before Powell/simulator (0 disables repair)")
     ap.add_argument("--mock", action="store_true", help="offline: canned proposals, scratch policy copy, no commits")
     ap.add_argument("--run-name", default=None)
     ap.add_argument("--no-commit", action="store_true")
@@ -407,29 +481,66 @@ def main():
         print(f"=== Iteration {i} ===")
         entry = {"iteration": i, "timestamp": dt.datetime.now().isoformat(timespec="seconds")}
 
+        base_prompt = build_prompt(program_doc, incumbent_code, incumbent, log)
         try:
-            text = proposer(build_prompt(program_doc, incumbent_code, incumbent, log), i)
+            text = proposer(base_prompt, i)
         except Exception as e:
             entry.update(status="LLM_ERROR", reason=f"{type(e).__name__}: {e}")
             log.append(entry); print(f"  {entry['reason']}"); continue
 
         rationale, code = parse_response(text)
+        seen_hashes = [e["structure_hash"] for e in log.entries if e.get("structure_hash")]
+        inc_hash = structure_hash(incumbent_code)
+        if inc_hash not in seen_hashes:
+            seen_hashes.append(inc_hash)
+
+        try:
+            pf = preflight_verify_and_repair(
+                base_prompt=base_prompt,
+                rationale=rationale,
+                code=code,
+                seen_hashes=seen_hashes,
+                proposer=proposer,
+                iteration=i,
+                max_repairs=args.preflight_repairs,
+            )
+        except Exception as e:
+            entry.update(status="LLM_ERROR", reason=f"Pre-flight repair LLM error ({type(e).__name__}): {e}")
+            log.append(entry); print(f"  {entry['reason']}"); continue
+
+        rationale, code = pf["rationale"], pf["code"]
         entry["rationale"] = rationale
-        if code is None:
-            entry.update(status="PARSE_ERROR", reason="no ```python block in response")
-            log.append(entry); print("  no code block"); continue
+        entry["preflight_eval_ms"] = pf["eval_ms"]
+        entry["preflight_turns"] = pf["turns_used"]
+        entry["preflight_repaired"] = pf["repaired"]
+        if pf["turn1_failures"]:
+            entry["preflight_turn1_failures"] = pf["turn1_failures"]
 
-        problem = check_contract(code)
-        if problem:
-            entry.update(status="CONTRACT_ERROR", reason=problem, diff=short_diff(incumbent_code, code))
-            log.append(entry); print(f"  contract: {problem}"); continue
+        if pf["repaired"]:
+            print(f"  [H2 pre-flight] repaired Turn-1 defect in {pf['eval_ms']:.1f} ms ({pf['turn1_failures'][0][:72]})")
 
-        s_hash = structure_hash(code)
+        if not pf["passed"]:
+            first_err = pf["failures"][0] if pf["failures"] else "PREFLIGHT_ERROR"
+            if code is None or first_err.startswith("PARSE_ERROR"):
+                status = "PARSE_ERROR"
+            elif first_err.startswith("CONTRACT_ERROR"):
+                status = "CONTRACT_ERROR"
+            elif first_err.startswith("DUPLICATE_AST_ERROR"):
+                status = "DUPLICATE"
+            else:
+                status = "PREFLIGHT_REJECTED"
+            entry["structure_hash"] = pf["structure_hash"]
+            entry.update(
+                status=status,
+                reason="; ".join(pf["failures"]),
+                diff=short_diff(incumbent_code, code) if code else "",
+            )
+            log.append(entry)
+            print(f"  [H2 pre-flight {status} in {pf['eval_ms']:.1f} ms] {entry['reason'][:120]} — 0 simulator compute spent")
+            continue
+
+        s_hash = pf["structure_hash"]
         entry["structure_hash"] = s_hash
-        prior = log.seen(s_hash)
-        if prior is not None:
-            entry.update(status="DUPLICATE", reason=f"same structure as #{prior['iteration']} (only numbers differ)")
-            log.append(entry); print(f"  {entry['reason']} — skipped"); continue
 
         cand_path = os.path.join(cand_dir, f"iter_{i:03d}.py")
         with open(cand_path, "w") as f:

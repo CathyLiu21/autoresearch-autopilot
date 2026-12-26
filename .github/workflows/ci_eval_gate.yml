@@ -7,8 +7,8 @@ on:
     branches: [ main, master ]
 
 jobs:
-  statistical-eval-gate:
-    name: SHA-256 Lock, 20-Seed Paired t-Test & Holm-Bonferroni FWER Gate
+  behavioral-harness-gate:
+    name: "Stage 1: 20-Fixture Behavioral Harness & Pre-Flight Guard (<1s)"
     runs-on: ubuntu-latest
 
     steps:
@@ -21,7 +21,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install dependencies
-        run: uv sync --frozen || uv pip install --system numpy scipy pydantic
+        run: uv sync --frozen || uv pip install --system numpy scipy pydantic mlflow
 
       - name: Verify SHA-256 Benchmark Lock (prepare.py)
         run: |
@@ -32,7 +32,32 @@ jobs:
             exit 1
           fi
 
-      - name: Run Unit & Tamper-Detection Test Suite
+      - name: Run 20-Fixture Behavioral Self-Test (<400ms)
+        run: uv run python behavioral_eval.py --self-test
+
+      - name: Run Behavioral & Pre-Flight Hook Unit Suite
+        run: uv run python -m unittest tests/test_behavioral_eval.py -v
+
+  statistical-eval-gate:
+    name: "Stage 2: 41-Seed Paired t-Test & Holm-Bonferroni FWER Gate"
+    needs: behavioral-harness-gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.13
+        uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --frozen || uv pip install --system numpy scipy pydantic mlflow
+
+      - name: Run Full Unit & Tamper-Detection Test Suite
+        env:
+          SKIP_E2E_GATE_IN_UNITTEST: "1"
         run: uv run python -m unittest discover -s tests -v
 
       - name: Execute 41-Seed Statistical Release Gate & Log to MLflow
@@ -44,5 +69,6 @@ jobs:
           name: autoresearch-ci-eval-artifacts
           path: |
             runs/ci_gate_report.json
+            runs/behavioral_ablation_report.json
             mlruns/
 

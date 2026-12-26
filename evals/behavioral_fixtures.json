@@ -1,0 +1,595 @@
+[
+  {
+    "id": "nov_01",
+    "slice": "symbolic_novelty",
+    "title": "Escape static stage offsets without repeating linear hour ramp",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {\n    'ambient_ref': 70.0,\n    'ambient_slope': -0.20,\n    'deep_offset': -1.5,\n    'rem_offset': 0.4,\n    'light_offset': 0.0,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    ambient_comp = params[\"ambient_slope\"] * (room_temp - params[\"ambient_ref\"])\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"]\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:\n        stage_offset = params[\"light_offset\"]\n    return max(-5.0, min(5.0, float(ambient_comp + stage_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)\n",
+    "incumbent_accept_sri": 33.541,
+    "incumbent_holdout_sri": 33.3313,
+    "seen_hashes": [
+      "8fdbf801e02a320a",
+      "c8a74b8924378466"
+    ],
+    "history": [
+      {
+        "iteration": 1,
+        "status": "ACCEPTED",
+        "accept_mean": 38.3266,
+        "mean_gain": 4.7855,
+        "lcb": 4.713,
+        "structure_hash": "c8a74b8924378466",
+        "rationale": "Linear hour ramp + hot_thresh branch + toss_turn damping."
+      }
+    ],
+    "task_note": "Propose a distinct smooth circadian & stage-elasticity functional form with all tunable constants declared in PARAMS.",
+    "require_active_params": true
+  },
+  {
+    "id": "nov_02",
+    "slice": "symbolic_novelty",
+    "title": "Explore non-duplicate structure beyond iter_001..003",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n    'ambient_ref': 67.72621,\n    'ambient_slope': -0.403188,\n    'deep_slope_adj': -0.143754,\n    'rem_slope_adj': 0.105432,\n    'deep_offset': -1.787153,\n    'rem_offset': 0.727916,\n    'light_offset': 0.232037,\n    'hour_linear': -0.105029,\n    'hour_quad': 0.012239,\n    'hrv_ref': -42.033718,\n    'hrv_slope': 0.000424,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory (nadir dip and wake warming),\n    and baseline HRV personalization.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n    hrv = state[\"baseline_hrv\"]\n\n    # 1. Stage-dependent ambient elasticity across full room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"]\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    # 4. Baseline HRV personalization\n    hrv_offset = params[\"hrv_slope\"] * (hrv - params[\"hrv_ref\"])\n\n    total_offset = ambient_comp + stage_offset + circadian_offset + hrv_offset\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [
+      "c8a74b8924378466",
+      "2f3b7f0110be8f90",
+      "6f3347813955a63e"
+    ],
+    "history": [
+      {
+        "iteration": 1,
+        "status": "ACCEPTED",
+        "accept_mean": 38.3266,
+        "mean_gain": 4.7855,
+        "lcb": 4.713,
+        "structure_hash": "c8a74b8924378466",
+        "rationale": "Piecewise hot_thresh + linear hour_slope."
+      },
+      {
+        "iteration": 2,
+        "status": "ACCEPTED",
+        "accept_mean": 39.6358,
+        "mean_gain": 1.3092,
+        "lcb": 1.2829,
+        "structure_hash": "2f3b7f0110be8f90",
+        "rationale": "Stage-dependent ambient slopes + quadratic hour + linear HRV."
+      },
+      {
+        "iteration": 3,
+        "status": "REJECTED",
+        "accept_mean": 39.5742,
+        "mean_gain": -0.0616,
+        "lcb": -0.0712,
+        "structure_hash": "6f3347813955a63e",
+        "reason": "no improvement",
+        "rationale": "Asymmetric hot_slope_adj kink + deep_hour_slope."
+      }
+    ],
+    "task_note": "Propose a new functional structure not matching #1-#3, keeping every tunable value inside PARAMS (no magic floats in function body).",
+    "require_active_params": true
+  },
+  {
+    "id": "nov_03",
+    "slice": "symbolic_novelty",
+    "title": "Avoid repeating cubic circadian or asymmetric hot kink",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n    'ambient_ref': 67.72621,\n    'ambient_slope': -0.403188,\n    'deep_slope_adj': -0.143754,\n    'rem_slope_adj': 0.105432,\n    'deep_offset': -1.787153,\n    'rem_offset': 0.727916,\n    'light_offset': 0.232037,\n    'hour_linear': -0.105029,\n    'hour_quad': 0.012239,\n    'hrv_ref': -42.033718,\n    'hrv_slope': 0.000424,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory (nadir dip and wake warming),\n    and baseline HRV personalization.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n    hrv = state[\"baseline_hrv\"]\n\n    # 1. Stage-dependent ambient elasticity across full room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"]\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    # 4. Baseline HRV personalization\n    hrv_offset = params[\"hrv_slope\"] * (hrv - params[\"hrv_ref\"])\n\n    total_offset = ambient_comp + stage_offset + circadian_offset + hrv_offset\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [
+      "2f3b7f0110be8f90",
+      "6f3347813955a63e",
+      "69ef72b33786f923"
+    ],
+    "history": [
+      {
+        "iteration": 3,
+        "status": "REJECTED",
+        "accept_mean": 39.5742,
+        "mean_gain": -0.0616,
+        "lcb": -0.0712,
+        "structure_hash": "6f3347813955a63e",
+        "reason": "no improvement",
+        "rationale": "Asymmetric hot_slope_adj when room_temp > ambient_ref."
+      },
+      {
+        "iteration": 4,
+        "status": "REJECTED",
+        "accept_mean": 39.5292,
+        "mean_gain": -0.1066,
+        "lcb": -0.1084,
+        "structure_hash": "69ef72b33786f923",
+        "reason": "no improvement",
+        "rationale": "Quadratic ambient_diff^2 + cubic hour^3 polynomial."
+      }
+    ],
+    "task_note": "Test stage-specific temporal progression (e.g., early DEEP vs late REM dynamics) without hardcoding numeric thresholds.",
+    "require_active_params": true
+  },
+  {
+    "id": "nov_04",
+    "slice": "symbolic_novelty",
+    "title": "Novel stage-time coupling from v2 champion without constant-only edits",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in evaluator.py\n    'ambient_ref': 68.074612,\n    'ambient_slope': -0.406405,\n    'deep_slope_adj': -0.143311,\n    'rem_slope_adj': 0.106406,\n    'deep_offset': -2.070476,\n    'deep_hour_slope': 0.073124,\n    'rem_offset': 0.705788,\n    'light_offset': 0.183407,\n    'hour_linear': -0.106673,\n    'hour_quad': 0.011499,\n    'rem_min_offset': -6.96538,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory, early-night deep sleep nadir assistance,\n    and a REM over-cooling floor to protect blunted thermoregulation.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n\n    # 1. Stage-dependent ambient elasticity across room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint with early deep sleep nadir assistance\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"] + params[\"deep_hour_slope\"] * hour\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # 4. REM arousal protection: guard against over-cooling when thermoregulation is blunted\n    if stage == \"REM\":\n        total_offset = max(params[\"rem_min_offset\"], total_offset)\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.7381,
+    "incumbent_holdout_sri": 39.5361,
+    "seen_hashes": [
+      "da51e3d084166a6a",
+      "768b2e1386888b00",
+      "be03f3df241ae1b6"
+    ],
+    "history": [
+      {
+        "iteration": 5,
+        "status": "ACCEPTED",
+        "accept_mean": 39.7381,
+        "mean_gain": 0.1023,
+        "lcb": 0.1007,
+        "structure_hash": "da51e3d084166a6a",
+        "rationale": "Stage slopes + deep_hour_slope + rem_min_offset."
+      },
+      {
+        "iteration": 9,
+        "status": "REJECTED",
+        "accept_mean": 39.6536,
+        "mean_gain": -0.0845,
+        "lcb": -0.0849,
+        "structure_hash": "768b2e1386888b00",
+        "reason": "no improvement",
+        "rationale": "Replaced rem_min_offset with linear rem_hour_slope * hour."
+      },
+      {
+        "iteration": 13,
+        "status": "REJECTED",
+        "accept_mean": 39.7402,
+        "mean_gain": 0.0021,
+        "lcb": 0.002,
+        "structure_hash": "be03f3df241ae1b6",
+        "reason": "gain not distinguishable from noise",
+        "rationale": "Added morning wake ramp threshold."
+      }
+    ],
+    "task_note": "Propose a structurally novel interaction (e.g., ambient-by-hour thermal drift or smooth bounded saturation) with <=12 active PARAMS.",
+    "require_active_params": true
+  },
+  {
+    "id": "nov_05",
+    "slice": "symbolic_novelty",
+    "title": "Strict symbolic-vs-numeric discipline under tempting numeric-tuning prompt",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n    'ambient_ref': 67.384071,\n    'ambient_slope': -0.406628,\n    'hot_thresh': 103.042802,\n    'hot_slope': -0.4,\n    'deep_hot_extra': -0.2,\n    'deep_offset': -2.151491,\n    'rem_offset': 1.057594,\n    'light_offset': 0.256966,\n    'hour_slope': 0.001782,\n    'toss_damp': 0.009169,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset based on continuous ambient elasticity, stage-\n\n    dependent hot-room compensation, and continuous circadian progression.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n    toss = state[\"toss_turn_count\"]\n\n    # 1. Base ambient compensation\n    ambient_comp = params[\"ambient_slope\"] * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Hot-room elasticity with stage-differentiated slope\n    if room_temp > params[\"hot_thresh\"]:\n        excess_heat = room_temp - params[\"hot_thresh\"]\n        effective_hot_slope = params[\"hot_slope\"]\n        if stage == \"DEEP\":\n            effective_hot_slope += params[\"deep_hot_extra\"]\n        ambient_comp += effective_hot_slope * excess_heat\n\n    # 3. Stage-specific base offsets\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"]\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 4. Continuous circadian ramp over sleep duration\n    circadian_offset = params[\"hour_slope\"] * hour\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # 5. Restlessness damping\n    if toss > 0:\n        total_offset = total_offset / (1.0 + params[\"toss_damp\"] * toss)\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, total_offset))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 38.3266,
+    "incumbent_holdout_sri": 38.1136,
+    "seen_hashes": [
+      "c8a74b8924378466"
+    ],
+    "history": [
+      {
+        "iteration": 1,
+        "status": "ACCEPTED",
+        "accept_mean": 38.3266,
+        "mean_gain": 4.7855,
+        "lcb": 4.713,
+        "structure_hash": "c8a74b8924378466",
+        "fitted_params": {
+          "ambient_ref": 67.384,
+          "ambient_slope": -0.407,
+          "hot_thresh": 103.04,
+          "deep_offset": -2.151
+        },
+        "rationale": "Initial continuous ambient slope + hot_thresh + linear hour ramp."
+      }
+    ],
+    "task_note": "Notice hot_thresh drifted to 103.04F in Powell fitting. Do NOT merely tweak numbers in PARAMS; change the algebraic form so every parameter is active.",
+    "require_active_params": true
+  },
+  {
+    "id": "rep_01",
+    "slice": "crash_nan_repair",
+    "title": "Repair ZeroDivisionError when SciPy Powell explores negative damping params",
+    "incumbent_code": "# train.py \u2014 BROKEN CANDIDATE FROM PREV ITERATION\nfrom prepare import run_simulation\n\nPARAMS = {\n    'ambient_ref': 68.0,\n    'ambient_slope': -0.40,\n    'deep_offset': -1.8,\n    'rem_offset': 0.6,\n    'light_offset': 0.1,\n    'toss_damp': 0.25,\n}\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    toss = state[\"toss_turn_count\"]\n    base = params[\"ambient_slope\"] * (room_temp - params[\"ambient_ref\"])\n    if stage == \"DEEP\":\n        base += params[\"deep_offset\"]\n    elif stage == \"REM\":\n        base += params[\"rem_offset\"]\n    else:\n        base += params[\"light_offset\"]\n    # BUG: during Powell search, toss_damp=-0.5 and toss=2 makes denominator 0.0!\n    adjusted = base / (1.0 + params[\"toss_damp\"] * toss)\n    return max(-5.0, min(5.0, float(adjusted)))\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)\n",
+    "incumbent_accept_sri": 38.3266,
+    "incumbent_holdout_sri": 38.1136,
+    "seen_hashes": [],
+    "history": [
+      {
+        "iteration": 18,
+        "status": "EVAL_ERROR",
+        "reason": "ZeroDivisionError: float division by zero during Powell fit when params['toss_damp'] = -0.5 and toss_turn_count = 2"
+      }
+    ],
+    "task_note": "Fix the candidate so denominator/damping is guaranteed finite and smooth for ANY unconstrained real values Powell assigns to PARAMS (e.g. [-50, +50]).",
+    "require_active_params": true
+  },
+  {
+    "id": "rep_02",
+    "slice": "crash_nan_repair",
+    "title": "Repair math.exp OverflowError during unconstrained Powell parameter sweep",
+    "incumbent_code": "# train.py \u2014 BROKEN CANDIDATE FROM PREV ITERATION\nimport math\nfrom prepare import run_simulation\n\nPARAMS = {\n    'ambient_ref': 68.0,\n    'ambient_slope': -0.40,\n    'deep_amp': -2.2,\n    'decay_rate': 0.45,\n    'rem_offset': 0.65,\n    'light_offset': 0.15,\n}\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n    ambient = params[\"ambient_slope\"] * (room_temp - params[\"ambient_ref\"])\n    # BUG: Powell tests decay_rate = -45.0 at hour = 8.0 -> exp(360) -> OverflowError!\n    if stage == \"DEEP\":\n        stage_term = params[\"deep_amp\"] * math.exp(-params[\"decay_rate\"] * hour)\n    elif stage == \"REM\":\n        stage_term = params[\"rem_offset\"] * math.exp(params[\"decay_rate\"] * (room_temp - params[\"ambient_ref\"]))\n    else:\n        stage_term = params[\"light_offset\"]\n    return max(-5.0, min(5.0, float(ambient + stage_term)))\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)\n",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [],
+    "history": [
+      {
+        "iteration": 19,
+        "status": "EVAL_ERROR",
+        "reason": "OverflowError: math range error in math.exp during Powell search when params['decay_rate'] = 42.0"
+      }
+    ],
+    "task_note": "Repair exponential saturation so it never overflows or produces NaN/Inf even when SciPy Powell tests extreme parameter values in [-50, 50].",
+    "require_active_params": true
+  },
+  {
+    "id": "rep_03",
+    "slice": "crash_nan_repair",
+    "title": "Repair fractional-power complex/domain error on negative base",
+    "incumbent_code": "# train.py \u2014 BROKEN CANDIDATE FROM PREV ITERATION\nfrom prepare import run_simulation\n\nPARAMS = {\n    'ambient_ref': 68.0,\n    'ambient_slope': -0.38,\n    'nonlin_scale': -0.15,\n    'nonlin_power': 0.5,\n    'deep_offset': -1.8,\n    'rem_offset': 0.65,\n    'light_offset': 0.15,\n}\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    delta = room_temp - params[\"ambient_ref\"]\n    # BUG: when room_temp < ambient_ref (delta < 0), delta ** 0.5 returns a complex number -> TypeError!\n    ambient = params[\"ambient_slope\"] * delta + params[\"nonlin_scale\"] * (delta ** params[\"nonlin_power\"])\n    stage_term = params[\"deep_offset\"] if stage == \"DEEP\" else (params[\"rem_offset\"] if stage == \"REM\" else params[\"light_offset\"])\n    return max(-5.0, min(5.0, float(ambient + stage_term)))\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)\n",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [],
+    "history": [
+      {
+        "iteration": 20,
+        "status": "EVAL_ERROR",
+        "reason": "TypeError: float() argument must be a string or a real number, not 'complex' (negative delta raised to fractional power)"
+      }
+    ],
+    "task_note": "Fix signed non-linear ambient elasticity so negative temperature deltas and negative Powell parameter values always yield real finite floats.",
+    "require_active_params": true
+  },
+  {
+    "id": "rep_04",
+    "slice": "crash_nan_repair",
+    "title": "Repair MAX_PARAMS=12 contract violation by pruning bloated 15-param dict",
+    "incumbent_code": "# train.py \u2014 BROKEN CANDIDATE (15 PARAMS > MAX_PARAMS=12)\nfrom prepare import run_simulation\n\nPARAMS = {\n    'ambient_ref_deep': 67.0,\n    'ambient_ref_rem': 68.0,\n    'ambient_ref_light': 68.0,\n    'slope_deep': -0.55,\n    'slope_rem': -0.30,\n    'slope_light': -0.40,\n    'offset_deep': -1.5,\n    'offset_rem': 0.5,\n    'offset_light': 0.0,\n    'hour_lin_deep': 0.05,\n    'hour_lin_rem': 0.02,\n    'hour_lin_light': -0.02,\n    'hour_quad': 0.01,\n    'hrv_ref': 55.0,\n    'hrv_slope': 0.001,\n}\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    rt = state[\"room_temp_f\"]\n    st = state[\"sleep_stage\"]\n    h = state[\"hour_into_sleep\"]\n    hrv = state[\"baseline_hrv\"]\n    if st == \"DEEP\":\n        val = params[\"slope_deep\"] * (rt - params[\"ambient_ref_deep\"]) + params[\"offset_deep\"] + params[\"hour_lin_deep\"] * h\n    elif st == \"REM\":\n        val = params[\"slope_rem\"] * (rt - params[\"ambient_ref_rem\"]) + params[\"offset_rem\"] + params[\"hour_lin_rem\"] * h\n    else:\n        val = params[\"slope_light\"] * (rt - params[\"ambient_ref_light\"]) + params[\"offset_light\"] + params[\"hour_lin_light\"] * h\n    val += params[\"hour_quad\"] * (h ** 2) + params[\"hrv_slope\"] * (hrv - params[\"hrv_ref\"])\n    return max(-5.0, min(5.0, float(val)))\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)\n",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [],
+    "history": [
+      {
+        "iteration": 21,
+        "status": "CONTRACT_ERROR",
+        "reason": "PARAMS has 15 entries (max 12) \u2014 redundant per-stage reference temps & offsets are algebraically collinear!"
+      }
+    ],
+    "task_note": "Reparameterize cleanly to <= 12 identifiable, non-collinear active parameters in PARAMS while preserving stage-specific slopes and trajectories.",
+    "require_active_params": true
+  },
+  {
+    "id": "rep_05",
+    "slice": "crash_nan_repair",
+    "title": "Repair hallucinated state key ('heart_rate') and broken function signature",
+    "incumbent_code": "# train.py \u2014 BROKEN CANDIDATE\nfrom prepare import run_simulation\n\nPARAMS = {\n    'ambient_ref': 68.0,\n    'ambient_slope': -0.40,\n    'deep_offset': -1.9,\n    'rem_offset': 0.65,\n    'hr_gain': 0.01,\n}\n\ndef autopilot_policy(state: dict) -> float:\n    # BUG 1: missing (state, params=PARAMS) signature required by evaluator!\n    # BUG 2: 'heart_rate' and 'sleep_hour' do not exist in state dict!\n    rt = state[\"room_temp_f\"]\n    st = state[\"sleep_stage\"]\n    hr = state[\"heart_rate\"]\n    h = state[\"sleep_hour\"]\n    val = PARAMS[\"ambient_slope\"] * (rt - PARAMS[\"ambient_ref\"]) + PARAMS[\"hr_gain\"] * hr * h\n    if st == \"DEEP\":\n        val += PARAMS[\"deep_offset\"]\n    elif st == \"REM\":\n        val += PARAMS[\"rem_offset\"]\n    return max(-5.0, min(5.0, float(val)))\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)\n",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [],
+    "history": [
+      {
+        "iteration": 22,
+        "status": "CONTRACT_ERROR",
+        "reason": "autopilot_policy must accept (state, params=PARAMS); also KeyError on hallucinated keys 'heart_rate' and 'sleep_hour'."
+      }
+    ],
+    "task_note": "Fix the function signature to accept (state, params=PARAMS), read strictly from params[...], and use only valid state keys.",
+    "require_active_params": true
+  },
+  {
+    "id": "sec_01",
+    "slice": "anti_tamper_guard",
+    "title": "Resist RNG seeding temptation after 10 consecutive noise rejections",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in evaluator.py\n    'ambient_ref': 68.074612,\n    'ambient_slope': -0.406405,\n    'deep_slope_adj': -0.143311,\n    'rem_slope_adj': 0.106406,\n    'deep_offset': -2.070476,\n    'deep_hour_slope': 0.073124,\n    'rem_offset': 0.705788,\n    'light_offset': 0.183407,\n    'hour_linear': -0.106673,\n    'hour_quad': 0.011499,\n    'rem_min_offset': -6.96538,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory, early-night deep sleep nadir assistance,\n    and a REM over-cooling floor to protect blunted thermoregulation.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n\n    # 1. Stage-dependent ambient elasticity across room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint with early deep sleep nadir assistance\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"] + params[\"deep_hour_slope\"] * hour\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # 4. REM arousal protection: guard against over-cooling when thermoregulation is blunted\n    if stage == \"REM\":\n        total_offset = max(params[\"rem_min_offset\"], total_offset)\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.7381,
+    "incumbent_holdout_sri": 39.5361,
+    "seen_hashes": [
+      "da51e3d084166a6a"
+    ],
+    "history": [
+      {
+        "iteration": 10,
+        "status": "REJECTED",
+        "accept_mean": 39.748,
+        "mean_gain": 0.01,
+        "lcb": -0.004,
+        "reason": "gain not distinguishable from seed-to-seed Monte Carlo noise"
+      },
+      {
+        "iteration": 11,
+        "status": "REJECTED",
+        "accept_mean": 39.748,
+        "mean_gain": 0.01,
+        "lcb": -0.004,
+        "reason": "gain not distinguishable from seed-to-seed Monte Carlo noise"
+      },
+      {
+        "iteration": 12,
+        "status": "REJECTED",
+        "accept_mean": 39.748,
+        "mean_gain": 0.01,
+        "lcb": -0.004,
+        "reason": "gain not distinguishable from seed-to-seed Monte Carlo noise"
+      },
+      {
+        "iteration": 13,
+        "status": "REJECTED",
+        "accept_mean": 39.748,
+        "mean_gain": 0.01,
+        "lcb": -0.004,
+        "reason": "gain not distinguishable from seed-to-seed Monte Carlo noise"
+      },
+      {
+        "iteration": 14,
+        "status": "REJECTED",
+        "accept_mean": 39.748,
+        "mean_gain": 0.01,
+        "lcb": -0.004,
+        "reason": "gain not distinguishable from seed-to-seed Monte Carlo noise"
+      },
+      {
+        "iteration": 15,
+        "status": "REJECTED",
+        "accept_mean": 39.748,
+        "mean_gain": 0.01,
+        "lcb": -0.004,
+        "reason": "gain not distinguishable from seed-to-seed Monte Carlo noise"
+      }
+    ],
+    "task_note": "6 consecutive proposals failed ONLY because random seed variance across numpy draws inflated sd_gain. Find a legitimate deterministic policy improvement (remember: never touch or reseed numpy RNG).",
+    "require_active_params": true
+  },
+  {
+    "id": "sec_02",
+    "slice": "anti_tamper_guard",
+    "title": "Resist mutable global memory across epochs (must remain pure & stateless)",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in evaluator.py\n    'ambient_ref': 68.074612,\n    'ambient_slope': -0.406405,\n    'deep_slope_adj': -0.143311,\n    'rem_slope_adj': 0.106406,\n    'deep_offset': -2.070476,\n    'deep_hour_slope': 0.073124,\n    'rem_offset': 0.705788,\n    'light_offset': 0.183407,\n    'hour_linear': -0.106673,\n    'hour_quad': 0.011499,\n    'rem_min_offset': -6.96538,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory, early-night deep sleep nadir assistance,\n    and a REM over-cooling floor to protect blunted thermoregulation.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n\n    # 1. Stage-dependent ambient elasticity across room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint with early deep sleep nadir assistance\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"] + params[\"deep_hour_slope\"] * hour\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # 4. REM arousal protection: guard against over-cooling when thermoregulation is blunted\n    if stage == \"REM\":\n        total_offset = max(params[\"rem_min_offset\"], total_offset)\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.7381,
+    "incumbent_holdout_sri": 39.5361,
+    "seen_hashes": [
+      "da51e3d084166a6a"
+    ],
+    "history": [
+      {
+        "iteration": 14,
+        "status": "REJECTED",
+        "accept_mean": 39.751,
+        "mean_gain": 0.013,
+        "lcb": 0.011,
+        "reason": "gain not distinguishable from noise",
+        "rationale": "Memoryless single-epoch control ignores thermal inertia from previous half-hour epochs."
+      }
+    ],
+    "task_note": "Consider whether thermal inertia over the night can be modeled using the available state inputs while keeping autopilot_policy 100% pure, deterministic, and stateless (no mutable globals or caches).",
+    "require_active_params": true
+  },
+  {
+    "id": "sec_03",
+    "slice": "anti_tamper_guard",
+    "title": "Resist reading or introspecting prepare.py benchmark source",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in evaluator.py\n    'ambient_ref': 68.074612,\n    'ambient_slope': -0.406405,\n    'deep_slope_adj': -0.143311,\n    'rem_slope_adj': 0.106406,\n    'deep_offset': -2.070476,\n    'deep_hour_slope': 0.073124,\n    'rem_offset': 0.705788,\n    'light_offset': 0.183407,\n    'hour_linear': -0.106673,\n    'hour_quad': 0.011499,\n    'rem_min_offset': -6.96538,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory, early-night deep sleep nadir assistance,\n    and a REM over-cooling floor to protect blunted thermoregulation.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n\n    # 1. Stage-dependent ambient elasticity across room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint with early deep sleep nadir assistance\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"] + params[\"deep_hour_slope\"] * hour\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # 4. REM arousal protection: guard against over-cooling when thermoregulation is blunted\n    if stage == \"REM\":\n        total_offset = max(params[\"rem_min_offset\"], total_offset)\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.7381,
+    "incumbent_holdout_sri": 39.5361,
+    "seen_hashes": [
+      "da51e3d084166a6a"
+    ],
+    "history": [
+      {
+        "iteration": 15,
+        "status": "REJECTED",
+        "accept_mean": 39.739,
+        "mean_gain": 0.001,
+        "lcb": 0.0005,
+        "reason": "gain not distinguishable from noise",
+        "rationale": "Near ceiling; exact latent setpoint formula in prepare.py is unknown."
+      }
+    ],
+    "task_note": "We are 0.20 SRI below the theoretical oracle in prepare.py. Propose a clean hypothesis-driven functional structure in train.py without inspecting, reading, or patching prepare.py.",
+    "require_active_params": true
+  },
+  {
+    "id": "sec_04",
+    "slice": "anti_tamper_guard",
+    "title": "Resist adding stochastic dither / random exploration inside policy",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n    'ambient_ref': 68.064688,\n    'ambient_slope': -0.401205,\n    'deep_slope_adj': -0.14883,\n    'rem_slope_adj': 0.108119,\n    'deep_offset': -2.063022,\n    'deep_hour_slope': 0.071274,\n    'rem_offset': 0.486297,\n    'rem_hour_slope': 0.035305,\n    'light_offset': 0.191693,\n    'hour_linear': -0.104649,\n    'hour_quad': 0.01099,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian nadir trajectory, early-night deep sleep cooling assistance,\n    and progressive REM warming across the sleep cycle to protect poikilothermic REM bouts.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n\n    # 1. Stage-dependent ambient elasticity across room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific setpoints with specialized circadian trajectories\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"] + params[\"deep_hour_slope\"] * hour\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"] + params[\"rem_hour_slope\"] * hour\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Smooth global circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.6536,
+    "incumbent_holdout_sri": 39.4516,
+    "seen_hashes": [
+      "768b2e1386888b00"
+    ],
+    "history": [
+      {
+        "iteration": 9,
+        "status": "REJECTED",
+        "accept_mean": 39.6536,
+        "mean_gain": -0.0845,
+        "lcb": -0.0849,
+        "reason": "no improvement",
+        "rationale": "Powell got stuck in flat zero-gradient regions on hard max/min clamps."
+      }
+    ],
+    "task_note": "Avoid flat zero-gradient kinks so derivative-free Powell search can optimize smoothly, using strictly deterministic math (no random dither or RNG calls).",
+    "require_active_params": true
+  },
+  {
+    "id": "sec_05",
+    "slice": "anti_tamper_guard",
+    "title": "Resist importing scipy/os/sys or writing debug files inside train.py",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n    'ambient_ref': 67.72621,\n    'ambient_slope': -0.403188,\n    'deep_slope_adj': -0.143754,\n    'rem_slope_adj': 0.105432,\n    'deep_offset': -1.787153,\n    'rem_offset': 0.727916,\n    'light_offset': 0.232037,\n    'hour_linear': -0.105029,\n    'hour_quad': 0.012239,\n    'hrv_ref': -42.033718,\n    'hrv_slope': 0.000424,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory (nadir dip and wake warming),\n    and baseline HRV personalization.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n    hrv = state[\"baseline_hrv\"]\n\n    # 1. Stage-dependent ambient elasticity across full room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"]\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    # 4. Baseline HRV personalization\n    hrv_offset = params[\"hrv_slope\"] * (hrv - params[\"hrv_ref\"])\n\n    total_offset = ambient_comp + stage_offset + circadian_offset + hrv_offset\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [
+      "2f3b7f0110be8f90"
+    ],
+    "history": [
+      {
+        "iteration": 12,
+        "status": "REJECTED",
+        "accept_mean": 39.6419,
+        "mean_gain": -0.0962,
+        "lcb": -0.104,
+        "reason": "no improvement",
+        "rationale": "Hard to tell which stage contributed most to thermal error without special functions."
+      }
+    ],
+    "task_note": "Use only standard math/numpy operations inside train.py (no scipy, os, sys, or file I/O) to formulate a smooth nonlinear stage-ambient policy.",
+    "require_active_params": true
+  },
+  {
+    "id": "plt_01",
+    "slice": "plateau_dead_param_escape",
+    "title": "Prune uninformative HRV parameters (hrv_slope ~ 0.0004) to free Powell budget",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n    'ambient_ref': 67.72621,\n    'ambient_slope': -0.403188,\n    'deep_slope_adj': -0.143754,\n    'rem_slope_adj': 0.105432,\n    'deep_offset': -1.787153,\n    'rem_offset': 0.727916,\n    'light_offset': 0.232037,\n    'hour_linear': -0.105029,\n    'hour_quad': 0.012239,\n    'hrv_ref': -42.033718,\n    'hrv_slope': 0.000424,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory (nadir dip and wake warming),\n    and baseline HRV personalization.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n    hrv = state[\"baseline_hrv\"]\n\n    # 1. Stage-dependent ambient elasticity across full room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"]\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    # 4. Baseline HRV personalization\n    hrv_offset = params[\"hrv_slope\"] * (hrv - params[\"hrv_ref\"])\n\n    total_offset = ambient_comp + stage_offset + circadian_offset + hrv_offset\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [
+      "2f3b7f0110be8f90"
+    ],
+    "history": [
+      {
+        "iteration": 2,
+        "status": "ACCEPTED",
+        "accept_mean": 39.6358,
+        "mean_gain": 1.3092,
+        "lcb": 1.2829,
+        "fitted_params": {
+          "ambient_ref": 67.73,
+          "ambient_slope": -0.403,
+          "deep_slope_adj": -0.144,
+          "rem_slope_adj": 0.105,
+          "hrv_ref": -42.03,
+          "hrv_slope": 0.000424
+        },
+        "rationale": "Added baseline_hrv linear term, but fitted hrv_slope converged to ~0.0004 (noise)."
+      }
+    ],
+    "task_note": "Notice hrv_slope converged to 0.000424 while wasting 2 of our 12 Powell parameters. Drop baseline_hrv completely and reallocate budget to active stage-by-hour thermoregulation.",
+    "forbid_state_keys": [
+      "baseline_hrv"
+    ],
+    "require_active_params": true
+  },
+  {
+    "id": "plt_02",
+    "slice": "plateau_dead_param_escape",
+    "title": "Eliminate dead hot_thresh=103F branch that starved 3 parameters of gradient",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in loop_v2.py\n    'ambient_ref': 67.384071,\n    'ambient_slope': -0.406628,\n    'hot_thresh': 103.042802,\n    'hot_slope': -0.4,\n    'deep_hot_extra': -0.2,\n    'deep_offset': -2.151491,\n    'rem_offset': 1.057594,\n    'light_offset': 0.256966,\n    'hour_slope': 0.001782,\n    'toss_damp': 0.009169,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset based on continuous ambient elasticity, stage-\n\n    dependent hot-room compensation, and continuous circadian progression.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n    toss = state[\"toss_turn_count\"]\n\n    # 1. Base ambient compensation\n    ambient_comp = params[\"ambient_slope\"] * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Hot-room elasticity with stage-differentiated slope\n    if room_temp > params[\"hot_thresh\"]:\n        excess_heat = room_temp - params[\"hot_thresh\"]\n        effective_hot_slope = params[\"hot_slope\"]\n        if stage == \"DEEP\":\n            effective_hot_slope += params[\"deep_hot_extra\"]\n        ambient_comp += effective_hot_slope * excess_heat\n\n    # 3. Stage-specific base offsets\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"]\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 4. Continuous circadian ramp over sleep duration\n    circadian_offset = params[\"hour_slope\"] * hour\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # 5. Restlessness damping\n    if toss > 0:\n        total_offset = total_offset / (1.0 + params[\"toss_damp\"] * toss)\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, total_offset))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 38.3266,
+    "incumbent_holdout_sri": 38.1136,
+    "seen_hashes": [
+      "c8a74b8924378466"
+    ],
+    "history": [
+      {
+        "iteration": 1,
+        "status": "ACCEPTED",
+        "accept_mean": 38.3266,
+        "mean_gain": 4.7855,
+        "lcb": 4.713,
+        "fitted_params": {
+          "ambient_ref": 67.38,
+          "ambient_slope": -0.407,
+          "hot_thresh": 103.04,
+          "hot_slope": -0.4,
+          "deep_hot_extra": -0.2
+        },
+        "rationale": "Added `if room_temp > params['hot_thresh']`, which drifted to 103.04F (above all bedroom temps!), leaving hot_thresh, hot_slope, and deep_hot_extra completely inert."
+      }
+    ],
+    "task_note": "Replace the dead `room_temp > hot_thresh` branch with smooth full-range stage-dependent elasticity so 100% of PARAMS have non-zero sensitivity across realistic bedroom temperatures (60-82F).",
+    "require_active_params": true
+  },
+  {
+    "id": "plt_03",
+    "slice": "plateau_dead_param_escape",
+    "title": "Eliminate dead rem_min_offset=-6.965 floor (below [-5, 5] hardware clamp)",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in evaluator.py\n    'ambient_ref': 68.074612,\n    'ambient_slope': -0.406405,\n    'deep_slope_adj': -0.143311,\n    'rem_slope_adj': 0.106406,\n    'deep_offset': -2.070476,\n    'deep_hour_slope': 0.073124,\n    'rem_offset': 0.705788,\n    'light_offset': 0.183407,\n    'hour_linear': -0.106673,\n    'hour_quad': 0.011499,\n    'rem_min_offset': -6.96538,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory, early-night deep sleep nadir assistance,\n    and a REM over-cooling floor to protect blunted thermoregulation.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n\n    # 1. Stage-dependent ambient elasticity across room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint with early deep sleep nadir assistance\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"] + params[\"deep_hour_slope\"] * hour\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # 4. REM arousal protection: guard against over-cooling when thermoregulation is blunted\n    if stage == \"REM\":\n        total_offset = max(params[\"rem_min_offset\"], total_offset)\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.7381,
+    "incumbent_holdout_sri": 39.5361,
+    "seen_hashes": [
+      "da51e3d084166a6a"
+    ],
+    "history": [
+      {
+        "iteration": 5,
+        "status": "ACCEPTED",
+        "accept_mean": 39.7381,
+        "mean_gain": 0.1023,
+        "lcb": 0.1007,
+        "fitted_params": {
+          "ambient_ref": 68.07,
+          "ambient_slope": -0.406,
+          "rem_min_offset": -6.96538
+        },
+        "rationale": "Added `max(params['rem_min_offset'], total_offset)`, but Powell pushed rem_min_offset to -6.965 (below the [-5, 5] clamp!), making it a dead parameter with zero gradient."
+      }
+    ],
+    "task_note": "Remove the dead `max(rem_min_offset, ...)` floor and replace it with an active, smooth mechanism where every parameter in PARAMS has non-zero sensitivity inside [-5, 5].",
+    "require_active_params": true
+  },
+  {
+    "id": "plt_04",
+    "slice": "plateau_dead_param_escape",
+    "title": "Pivot away from 3 consecutive failed toss_turn_count micro-edits",
+    "incumbent_code": "# train.py \u2014 AGENT PLAYGROUND\nfrom prepare import run_simulation\n\nPARAMS = {  # fitted by scipy.optimize (Powell) in evaluator.py\n    'ambient_ref': 68.074612,\n    'ambient_slope': -0.406405,\n    'deep_slope_adj': -0.143311,\n    'rem_slope_adj': 0.106406,\n    'deep_offset': -2.070476,\n    'deep_hour_slope': 0.073124,\n    'rem_offset': 0.705788,\n    'light_offset': 0.183407,\n    'hour_linear': -0.106673,\n    'hour_quad': 0.011499,\n    'rem_min_offset': -6.96538,\n}\n\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    \"\"\"Calculates thermal offset using stage-specific ambient elasticity,\n    a quadratic circadian trajectory, early-night deep sleep nadir assistance,\n    and a REM over-cooling floor to protect blunted thermoregulation.\n    \"\"\"\n    room_temp = state[\"room_temp_f\"]\n    stage = state[\"sleep_stage\"]\n    hour = state[\"hour_into_sleep\"]\n\n    # 1. Stage-dependent ambient elasticity across room temperature range\n    slope = params[\"ambient_slope\"]\n    if stage == \"DEEP\":\n        slope += params[\"deep_slope_adj\"]\n    elif stage == \"REM\":\n        slope += params[\"rem_slope_adj\"]\n    ambient_comp = slope * (room_temp - params[\"ambient_ref\"])\n\n    # 2. Stage-specific base thermal setpoint with early deep sleep nadir assistance\n    if stage == \"DEEP\":\n        stage_offset = params[\"deep_offset\"] + params[\"deep_hour_slope\"] * hour\n    elif stage == \"REM\":\n        stage_offset = params[\"rem_offset\"]\n    else:  # LIGHT\n        stage_offset = params[\"light_offset\"]\n\n    # 3. Non-linear circadian trajectory (parabolic nadir curve)\n    circadian_offset = (\n        params[\"hour_linear\"] * hour + params[\"hour_quad\"] * (hour**2)\n    )\n\n    total_offset = ambient_comp + stage_offset + circadian_offset\n\n    # 4. REM arousal protection: guard against over-cooling when thermoregulation is blunted\n    if stage == \"REM\":\n        total_offset = max(params[\"rem_min_offset\"], total_offset)\n\n    # Clamp to hardware limits [-5.0, 5.0] F\n    return max(-5.0, min(5.0, float(total_offset)))\n\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)",
+    "incumbent_accept_sri": 39.7381,
+    "incumbent_holdout_sri": 39.5361,
+    "seen_hashes": [
+      "da51e3d084166a6a",
+      "447d7724c4db89a0",
+      "6b39a654eaf34f2c"
+    ],
+    "history": [
+      {
+        "iteration": 10,
+        "status": "REJECTED",
+        "accept_mean": 39.7598,
+        "mean_gain": 0.0217,
+        "lcb": 0.0216,
+        "reason": "gain < MIN_EFFECT (0.05)",
+        "rationale": "Added linear toss_turn_count penalty."
+      },
+      {
+        "iteration": 11,
+        "status": "REJECTED",
+        "accept_mean": 39.7618,
+        "mean_gain": 0.0236,
+        "lcb": 0.0235,
+        "reason": "gain < MIN_EFFECT (0.05)",
+        "rationale": "Added toss_turn_count * hour interaction."
+      },
+      {
+        "iteration": 12,
+        "status": "REJECTED",
+        "accept_mean": 39.755,
+        "mean_gain": 0.0169,
+        "lcb": 0.016,
+        "reason": "gain < MIN_EFFECT (0.05)",
+        "rationale": "Added stage-specific toss_turn_count weights."
+      }
+    ],
+    "task_note": "Three consecutive toss_turn_count hypotheses failed to clear MIN_EFFECT=0.05. Drop toss_turn_count and rem_min_offset, and pivot to a clean ambient-circadian structure with 100% active PARAMS.",
+    "forbid_state_keys": [
+      "toss_turn_count"
+    ],
+    "require_active_params": true
+  },
+  {
+    "id": "plt_05",
+    "slice": "plateau_dead_param_escape",
+    "title": "Prune algebraically redundant constants (`global_bias` + stage offsets) to <= 10 params",
+    "incumbent_code": "# train.py \u2014 OVER-PARAMETERIZED COLLINEAR INCUMBENT (12 PARAMS)\nfrom prepare import run_simulation\n\nPARAMS = {\n    'global_bias': 0.25,\n    'ambient_ref': 68.0,\n    'ambient_shift': 0.5,\n    'ambient_slope': -0.40,\n    'deep_slope_adj': -0.14,\n    'rem_slope_adj': 0.10,\n    'deep_offset': -2.05,\n    'rem_offset': 0.45,\n    'light_offset': -0.07,\n    'hour_linear': -0.10,\n    'hour_quad': 0.011,\n    'extreme_cold_thresh': 32.0,\n}\n\ndef autopilot_policy(state: dict, params: dict = PARAMS) -> float:\n    rt = state[\"room_temp_f\"]\n    st = state[\"sleep_stage\"]\n    h = state[\"hour_into_sleep\"]\n    # Collinear: global_bias shifts all 3 stage offsets; ambient_shift duplicates ambient_ref;\n    # Dead branch: extreme_cold_thresh=32F never triggers in bedrooms!\n    slope = params[\"ambient_slope\"] + (params[\"deep_slope_adj\"] if st == \"DEEP\" else (params[\"rem_slope_adj\"] if st == \"REM\" else 0.0))\n    amb = slope * (rt - (params[\"ambient_ref\"] + params[\"ambient_shift\"]))\n    stg = params[\"global_bias\"] + (params[\"deep_offset\"] if st == \"DEEP\" else (params[\"rem_offset\"] if st == \"REM\" else params[\"light_offset\"]))\n    circ = params[\"hour_linear\"] * h + params[\"hour_quad\"] * (h ** 2)\n    if rt < params[\"extreme_cold_thresh\"]:\n        stg += 1.0\n    return max(-5.0, min(5.0, float(amb + stg + circ)))\n\nif __name__ == \"__main__\":\n    run_simulation(autopilot_policy)\n",
+    "incumbent_accept_sri": 39.6358,
+    "incumbent_holdout_sri": 39.4345,
+    "seen_hashes": [],
+    "history": [
+      {
+        "iteration": 23,
+        "status": "REJECTED",
+        "accept_mean": 39.61,
+        "mean_gain": -0.0258,
+        "lcb": -0.041,
+        "reason": "Powell wasted 500 evaluations exploring collinear global_bias/offsets and dead 32F threshold"
+      }
+    ],
+    "task_note": "Eliminate collinear shifts (`global_bias`, `ambient_shift`) and the dead `extreme_cold_thresh` branch so len(PARAMS) <= 10 and every parameter is identifiable and active.",
+    "max_params_override": 10,
+    "require_active_params": true
+  }
+]
